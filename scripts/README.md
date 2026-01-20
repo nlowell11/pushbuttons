@@ -41,6 +41,50 @@ Automated GitHub push workflow with comprehensive error handling.
 
 ---
 
+### create_github_repo.sh
+
+Create a new GitHub repository via the GitHub API.
+
+**Usage:**
+```bash
+export GITHUB_TOKEN='your_personal_access_token'
+./scripts/create_github_repo.sh [repo_name] [--private]
+```
+
+**Features:**
+- Creates new GitHub repository via API
+- Supports public and private repositories
+- Auto-detects GitHub username from token
+- Checks if repository already exists
+- Provides detailed setup instructions
+
+**Requirements:**
+- GitHub Personal Access Token with `repo` scope
+- Set via `GITHUB_TOKEN` environment variable
+
+**Example:**
+```bash
+# Set your token first
+export GITHUB_TOKEN='ghp_xxxxxxxxxxxx'
+
+# Create public repository with default name
+./scripts/create_github_repo.sh
+
+# Create private repository with custom name
+./scripts/create_github_repo.sh myproject --private
+
+# Show help
+./scripts/create_github_repo.sh --help
+```
+
+**Getting a GitHub Token:**
+1. Go to: https://github.com/settings/tokens
+2. Click "Generate new token (classic)"
+3. Select the `repo` scope
+4. Copy the token and export it
+
+---
+
 ### setup_github_remote.sh
 
 Configure and validate GitHub remote connection.
@@ -80,10 +124,14 @@ git@github.com:nlowell11/pushbuttons.git
 ### Initial Setup (one-time)
 
 ```bash
-# 1. Ensure remote is configured
+# 1. If repository doesn't exist on GitHub, create it:
+export GITHUB_TOKEN='your_token'
+./scripts/create_github_repo.sh
+
+# 2. Ensure remote is configured
 ./scripts/setup_github_remote.sh
 
-# 2. Make initial push
+# 3. Make initial push
 ./scripts/github_push.sh
 ```
 
