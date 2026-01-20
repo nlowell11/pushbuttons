@@ -86,6 +86,34 @@ static ButtonContext buttons[NUM_BUTTONS];
 static volatile uint8_t libraryInitialized = 0;
 
 // ============================================================================
+// DESTRUCTIVE ACTION CONFIRMATION FLAGS
+// ============================================================================
+
+/**
+ * @brief Flag set when Button 1 short press detected during confirmation dialog.
+ *
+ * Used by confirmDestructiveAction() to detect user confirmation.
+ * Set by confirmation mode callback, cleared after being checked.
+ */
+static volatile uint8_t button1ConfirmFlag = 0;
+
+/**
+ * @brief Flag set when Button 2 any press detected during confirmation dialog.
+ *
+ * Used by confirmDestructiveAction() to detect user cancellation.
+ * Set by confirmation mode callback, cleared after being checked.
+ */
+static volatile uint8_t button2CancelFlag = 0;
+
+/**
+ * @brief Flag indicating confirmation dialog mode is active.
+ *
+ * When set, button callbacks will set confirm/cancel flags instead of
+ * calling user callbacks.
+ */
+static volatile uint8_t confirmationModeActive = 0;
+
+// ============================================================================
 // FORWARD DECLARATIONS (INTERNAL FUNCTIONS)
 // ============================================================================
 
@@ -436,6 +464,11 @@ static PressType classifyPress(uint32_t durationMs) {
  * Uses the callback dispatch table for O(1) lookup and invocation.
  * Includes bounds checking to prevent array overflows from corrupted state.
  *
+ * Special behavior when confirmationModeActive:
+ *   - Button 1 short press sets button1ConfirmFlag
+ *   - Button 2 any press sets button2CancelFlag
+ *   - User callbacks are NOT invoked during confirmation mode
+ *
  * @param buttonIndex Index of the button (0, 1, or 2)
  * @param type The classified press type (SHORT, MEDIUM, or LONG)
  *
@@ -453,7 +486,21 @@ static void dispatchCallback(uint8_t buttonIndex, PressType type) {
         return;  // Invalid press type - ignore silently
     }
 
-    // Look up and call the callback function
+    // Handle confirmation mode - set flags instead of calling user callbacks
+    if (confirmationModeActive) {
+        // Button 1 short press = confirm
+        if (buttonIndex == 0 && type == PressType::SHORT) {
+            button1ConfirmFlag = 1;
+        }
+        // Button 2 any press = cancel
+        else if (buttonIndex == 1) {
+            button2CancelFlag = 1;
+        }
+        // Note: Button 3 and other presses are ignored during confirmation
+        return;  // Don't call user callbacks during confirmation mode
+    }
+
+    // Normal mode: Look up and call the callback function
     ButtonCallback callback = callbacks[buttonIndex][typeIndex];
     if (callback != nullptr) {
         callback();
@@ -523,13 +570,27 @@ void PushButton_resetAll(void) {
  * for user input or timeout. Currently a skeleton that requires TFT
  * integration by the user.
  *
- * @param title Dialog title text
- * @param prompt Instruction text for the user
- * @param timeoutMs Maximum wait time before auto-cancel
+ * UX Flow (from design document Section 9):
+ *   +---------------------------+
+ *   |     [title]               |
+ *   |                           |
+ *   |   [prompt text]           |
+ *   |                           |
+ *   |   BTN1: Confirm           |
+ *   |   BTN2: Cancel            |
+ *   |                           |
+ *   |   Timeout in: Xs          |
+ *   +---------------------------+
+ *
+ * @param title Dialog title text (e.g., "Clear WiFi?")
+ * @param prompt Instruction text for the user (e.g., "Press BTN1 to confirm, BTN2 to cancel")
+ * @param timeoutMs Maximum wait time before auto-cancel (default: 10000ms)
  * @return 1 if confirmed (Button 1 short press), 0 if cancelled or timeout
  *
- * @todo Integrate with TFT display for visual feedback
- * @todo Add countdown display
+ * @todo Integrate with TFT display for visual feedback:
+ *       - drawConfirmationScreen(title, prompt)
+ *       - updateCountdownDisplay(secondsRemaining)
+ *       - clearScreen()
  */
 uint8_t confirmDestructiveAction(const char* title,
                                   const char* prompt,
@@ -543,9 +604,17 @@ uint8_t confirmDestructiveAction(const char* title,
     }
 
     uint32_t startTime = millis();
+    uint32_t lastCountdownUpdate = 0;  // Track last countdown display update
 
     // Reset all button states before entering dialog
     PushButton_resetAll();
+
+    // Reset confirmation flags
+    button1ConfirmFlag = 0;
+    button2CancelFlag = 0;
+
+    // Enter confirmation mode - button events will set flags
+    confirmationModeActive = 1;
 
     // TODO: Draw confirmation screen to TFT
     // drawConfirmationScreen(title, prompt);
@@ -554,42 +623,63 @@ uint8_t confirmDestructiveAction(const char* title,
     (void)title;
     (void)prompt;
 
-    // Poll for button events until timeout
+    // Blocking confirmation loop - poll for button events until timeout
     while (millis() - startTime < timeoutMs) {
         // Keep processing button events
         handleButtonInterrupts();
 
-        // Check Button 1 for confirmation
-        // Note: This is a simplified check - in full implementation,
-        // we'd check for specifically a SHORT press on Button 1
-        const ButtonContext* btn1 = PushButton_getContext(0);
-        if (btn1 != nullptr && btn1->state == BUTTON_STATE_IDLE &&
-            btn1->lastDebounceTime > startTime) {
-            // Button 1 was pressed and released - confirm
+        // Check for confirmation (Button 1 short press sets this flag)
+        if (button1ConfirmFlag) {
+            // Reset flag after handling
+            button1ConfirmFlag = 0;
+            confirmationModeActive = 0;
+
             // TODO: Clear TFT display
-            return 1;
+            // clearScreen();
+
+            return 1;  // Confirmed
         }
 
-        // Check Button 2 for cancellation
-        const ButtonContext* btn2 = PushButton_getContext(1);
-        if (btn2 != nullptr && btn2->state == BUTTON_STATE_IDLE &&
-            btn2->lastDebounceTime > startTime) {
-            // Button 2 was pressed - cancel
+        // Check for cancel (Button 2 any press sets this flag)
+        if (button2CancelFlag) {
+            // Reset flag after handling
+            button2CancelFlag = 0;
+            confirmationModeActive = 0;
+
             // TODO: Clear TFT display
-            return 0;
+            // clearScreen();
+
+            return 0;  // Cancelled
         }
 
-        // TODO: Update countdown display periodically
+        // Calculate remaining time for countdown display
+        uint32_t elapsed = millis() - startTime;
+        uint32_t remainingMs = timeoutMs - elapsed;
+        uint32_t secondsRemaining = (remainingMs + 999) / 1000;  // Round up
 
-        // Yield to background tasks (ESP32 specific)
+        // TODO: Update countdown display (once per second)
+        // Only update if seconds changed since last update
+        if (secondsRemaining != lastCountdownUpdate) {
+            lastCountdownUpdate = secondsRemaining;
+            // updateCountdownDisplay(secondsRemaining);
+        }
+
+        // Yield to ESP32 background tasks (WiFi, etc.)
         #ifdef ARDUINO
         yield();
         #endif
     }
 
     // Timeout reached - auto-cancel
+    // Reset flags and exit confirmation mode
+    button1ConfirmFlag = 0;
+    button2CancelFlag = 0;
+    confirmationModeActive = 0;
+
     // TODO: Clear TFT display
-    return 0;
+    // clearScreen();
+
+    return 0;  // Timeout = cancel
 }
 
 /**
